@@ -118,6 +118,50 @@ function sbHeaders(extra = {}) {
   };
 }
 
+// Pengunci operasi mutasi cloud agar polling 3 detik tidak menimpa data yang baru dihapus/diubah
+let _pendingCloudOps = 0;
+let _lastMutationAt = 0;
+let _mutationVersion = 0;
+
+function trackCloudOp(promise) {
+  _pendingCloudOps++;
+  _lastMutationAt = Date.now();
+  return Promise.resolve(promise).finally(() => {
+    _pendingCloudOps = Math.max(0, _pendingCloudOps - 1);
+    _lastMutationAt = Date.now();
+  });
+}
+
+// Ambil seluruh baris dari tabel Supabase secara bertahap (mengatasi limit bawaan 1000 baris PostgREST)
+async function sbFetchAll(table, queryParams = 'select=*', pageSize = 1000) {
+  const allRows = [];
+  let from = 0;
+
+  while (true) {
+    const to = from + pageSize - 1;
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?${queryParams}`, {
+      headers: sbHeaders({
+        'Range-Unit': 'items',
+        'Range': `${from}-${to}`
+      })
+    });
+
+    if (!res.ok) {
+      if (res.status === 416) break;
+      throw new Error(`Gagal memuat ${table} (HTTP ${res.status})`);
+    }
+
+    const batch = await res.json();
+    if (!Array.isArray(batch) || batch.length === 0) break;
+
+    allRows.push(...batch);
+    if (batch.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return allRows;
+}
+
 // Sinkronisasi seluruh data dari Supabase PostgreSQL ke memori browser
 async function syncFromMySQL(callback) {
   if (!IS_CONFIGURED) {
@@ -126,38 +170,30 @@ async function syncFromMySQL(callback) {
     return;
   }
 
-  if (_cloudSaveTimer !== null) return;
+  if (_cloudSaveTimer !== null || _pendingCloudOps > 0 || (Date.now() - _lastMutationAt) < 2000) return;
+  const startMutationVersion = _mutationVersion;
 
   try {
-    const [resSet, resUsr, resQue, resSes] = await Promise.all([
-      fetch(`${SUPABASE_URL}/rest/v1/cbt_settings?id=eq.1&select=*`, { headers: sbHeaders() }),
-      fetch(`${SUPABASE_URL}/rest/v1/cbt_users?select=*&order=created_at.asc`, { headers: sbHeaders() }),
-      fetch(`${SUPABASE_URL}/rest/v1/cbt_questions?select=*&order=created_at.asc`, { headers: sbHeaders() }),
-      fetch(`${SUPABASE_URL}/rest/v1/cbt_sessions?select=*`, { headers: sbHeaders() })
-    ]);
-
-    if (!resSet.ok || !resUsr.ok || !resQue.ok || !resSes.ok) return;
-
     const [setRows, usrRows, queRows, sesRows] = await Promise.all([
-      resSet.json(), resUsr.json(), resQue.json(), resSes.json()
+      sbFetchAll('cbt_settings', 'id=eq.1&select=*'),
+      sbFetchAll('cbt_users', 'select=*&order=created_at.asc,id.asc'),
+      sbFetchAll('cbt_questions', 'select=*&order=created_at.asc,id.asc'),
+      sbFetchAll('cbt_sessions', 'select=*&order=student_id.asc')
     ]);
 
     // Ambil cbt_classes jika tabel tersedia
     let classesList = loadSavedClassesMeta();
     try {
-      const resCls = await fetch(`${SUPABASE_URL}/rest/v1/cbt_classes?select=*&order=created_at.asc`, { headers: sbHeaders() });
-      if (resCls.ok) {
-        const clsRows = await resCls.json();
-        if (Array.isArray(clsRows)) {
-          classesList = clsRows.map(c => ({
-            idKelas: c.id_kelas,
-            namaKelas: c.nama_kelas,
-            waliKelasUsername: c.wali_kelas_username || '-',
-            waliKelasName: c.wali_kelas_name || '-',
-            keterangan: c.keterangan || '-'
-          }));
-          localStorage.setItem(CLASSES_META_KEY, JSON.stringify(classesList));
-        }
+      const clsRows = await sbFetchAll('cbt_classes', 'select=*&order=created_at.asc,id_kelas.asc');
+      if (Array.isArray(clsRows)) {
+        classesList = clsRows.map(c => ({
+          idKelas: c.id_kelas,
+          namaKelas: c.nama_kelas,
+          waliKelasUsername: c.wali_kelas_username || '-',
+          waliKelasName: c.wali_kelas_name || '-',
+          keterangan: c.keterangan || '-'
+        }));
+        try { localStorage.setItem(CLASSES_META_KEY, JSON.stringify(classesList)); } catch (e) {}
       }
     } catch (e) {}
 
@@ -171,10 +207,8 @@ async function syncFromMySQL(callback) {
       : DB_CACHE.roomsList;
 
     try {
-      const resSpc = await fetch(`${SUPABASE_URL}/rest/v1/cbt_exam_spaces?select=*&order=created_at.asc`, { headers: sbHeaders() });
-      if (resSpc.ok) {
-        const spcRows = await resSpc.json();
-        if (Array.isArray(spcRows) && spcRows.length > 0) {
+      const spcRows = await sbFetchAll('cbt_exam_spaces', 'select=*&order=created_at.asc,id.asc');
+      if (Array.isArray(spcRows) && spcRows.length > 0) {
           const dbSessions = spcRows.filter(x => x.category === 'SESSION').map(x => {
             let parsedSubjects = Array.isArray(x.active_subjects) ? x.active_subjects : [];
             if (parsedSubjects.length === 0 && typeof x.note === 'string' && x.note.startsWith('MAPEL:')) {
@@ -206,8 +240,7 @@ async function syncFromMySQL(callback) {
           }));
           if (dbSessions.length > 0) sessionsList = dbSessions;
           if (dbRooms.length > 0) roomsList = dbRooms;
-          localStorage.setItem('CBT_SESI_RUANG_META_V1', JSON.stringify({ sessionsList, roomsList }));
-        }
+          try { localStorage.setItem('CBT_SESI_RUANG_META_V1', JSON.stringify({ sessionsList, roomsList })); } catch (e) {}
       }
     } catch (e) {}
 
@@ -243,20 +276,14 @@ async function syncFromMySQL(callback) {
       ? sRow.subjects_meta
       : (typeof sRow.subjects_meta === 'string' ? (() => { try { return JSON.parse(sRow.subjects_meta); } catch(e) { return {}; } })() : {});
     if (parsedDbSubjectsMeta && Object.keys(parsedDbSubjectsMeta).length > 0) {
-      const mergedMeta = { ...getSubjectsMetaMap(DB_CACHE), ...parsedDbSubjectsMeta };
-      DB_CACHE.settings.subjectsMeta = mergedMeta;
-      localStorage.setItem('CBT_MAPEL_META_V1', JSON.stringify(mergedMeta));
+      DB_CACHE.settings.subjectsMeta = parsedDbSubjectsMeta;
+      try { localStorage.setItem('CBT_MAPEL_META_V1', JSON.stringify(parsedDbSubjectsMeta)); } catch (e) {}
     }
-    const localSavedMapel = JSON.parse(localStorage.getItem('CBT_MAPEL_LIST_V1') || '[]');
-    const mergedMapelSet = new Set([
-      ...DEFAULT_OFFICIAL_SUBJECTS,
-      ...parsedDbSubjects,
-      ...(Array.isArray(localSavedMapel) ? localSavedMapel : []),
-      ...(sRow.subject ? [sRow.subject] : [])
-    ]);
-    const mergedMapelList = Array.from(mergedMapelSet).filter(Boolean);
+    const mergedMapelList = parsedDbSubjects.length > 0
+      ? Array.from(new Set(parsedDbSubjects.filter(Boolean)))
+      : Array.from(new Set([...DEFAULT_OFFICIAL_SUBJECTS, ...(sRow.subject ? [sRow.subject] : [])])).filter(Boolean);
     if (mergedMapelList.length > 0) {
-      localStorage.setItem('CBT_MAPEL_LIST_V1', JSON.stringify(mergedMapelList));
+      try { localStorage.setItem('CBT_MAPEL_LIST_V1', JSON.stringify(mergedMapelList)); } catch (e) {}
     }
 
     const sessionsMap = {};
@@ -284,10 +311,21 @@ async function syncFromMySQL(callback) {
       };
     });
 
+    // Jika terjadi perubahan/penghapusan lokal saat fetch cloud berlangsung, batalkan penimpaan agar data yang dihapus tidak muncul lagi
+    if (_mutationVersion !== startMutationVersion || _cloudSaveTimer !== null || _pendingCloudOps > 0) {
+      return;
+    }
+
     DB_CACHE = {
       settings: {
         examTitle: sRow.exam_title || DB_CACHE.settings.examTitle,
         subject: sRow.subject || DB_CACHE.settings.subject,
+        activeSubjects: parsedDbActiveSubjects.length > 0
+          ? parsedDbActiveSubjects
+          : getGlobalActiveSubjects(DB_CACHE),
+        subjectsMeta: (parsedDbSubjectsMeta && Object.keys(parsedDbSubjectsMeta).length > 0)
+          ? parsedDbSubjectsMeta
+          : getSubjectsMetaMap(DB_CACHE),
         durationMinutes: Number(sRow.duration_minutes || 45),
         activeToken: sRow.active_token || 'CBT2026',
         shuffleQuestions: sRow.shuffle_questions !== false,
@@ -312,10 +350,6 @@ async function syncFromMySQL(callback) {
             photoUrl: resolvedPhoto
           };
         });
-        const existingUsernames = new Set(mappedCloudUsers.map(x => x.username));
-        DEFAULT_GURU_USERS.forEach(g => {
-          if (!existingUsernames.has(g.username)) mappedCloudUsers.push({ ...g });
-        });
         if (!mappedCloudUsers.some(x => x.username === 'admin')) {
           mappedCloudUsers.unshift({
             id: 'USR_ADMIN_1', username: 'admin', password: '123',
@@ -325,21 +359,21 @@ async function syncFromMySQL(callback) {
         }
         return mappedCloudUsers;
       })(),
-      questions: (Array.isArray(queRows) && queRows.length > 0)
+      questions: Array.isArray(queRows)
         ? queRows.map(q => ({
             id: q.id, type: q.type, subject: q.subject, text: q.text,
             mediaType: q.media_type || 'none', mediaUrl: q.media_url || '',
             options: q.options || [], pairs: q.pairs || [],
             answer: q.answer, weight: Number(q.weight || 10), explanation: q.explanation || ''
           }))
-        : ((Array.isArray(DB_CACHE.questions) && DB_CACHE.questions.length > 0) ? DB_CACHE.questions : [...DEFAULT_OFFICIAL_QUESTIONS]),
+        : [],
       sessionsList,
       roomsList,
       sessions: sessionsMap
     };
 
     DB_LAST_SYNCED_SNAPSHOT = JSON.parse(JSON.stringify(DB_CACHE));
-    localStorage.setItem(CACHE_KEY, JSON.stringify(DB_CACHE));
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify(DB_CACHE)); } catch (e) {}
     if (typeof callback === 'function') callback(DB_CACHE);
 
     // Mode bersih tanpa auto-seed dummy (V2.5)
@@ -392,14 +426,14 @@ async function syncSessionsForProctor(callback) {
     if (typeof callback === 'function') callback(DB_CACHE);
     return;
   }
-  if (_cloudSaveTimer !== null) return;
+  if (_cloudSaveTimer !== null || _pendingCloudOps > 0 || (Date.now() - _lastMutationAt) < 2000) return;
+  const startMutationVersion = _mutationVersion;
   try {
-    const [resSet, resSes] = await Promise.all([
-      fetch(`${SUPABASE_URL}/rest/v1/cbt_settings?id=eq.1&select=active_token,duration_minutes,max_violations`, { headers: sbHeaders() }),
-      fetch(`${SUPABASE_URL}/rest/v1/cbt_sessions?select=*`, { headers: sbHeaders() })
+    const [setRows, sesRows] = await Promise.all([
+      sbFetchAll('cbt_settings', 'id=eq.1&select=active_token,duration_minutes,max_violations'),
+      sbFetchAll('cbt_sessions', 'select=*&order=student_id.asc')
     ]);
-    if (!resSet.ok || !resSes.ok) return;
-    const [setRows, sesRows] = await Promise.all([resSet.json(), resSes.json()]);
+    if (_mutationVersion !== startMutationVersion || _cloudSaveTimer !== null || _pendingCloudOps > 0) return;
     if (setRows && setRows[0]) {
       DB_CACHE.settings.activeToken = setRows[0].active_token || DB_CACHE.settings.activeToken;
       DB_CACHE.settings.durationMinutes = Number(setRows[0].duration_minutes || DB_CACHE.settings.durationMinutes);
@@ -467,6 +501,7 @@ function setSavedUserPhoto(username, photoUrl) {
 
 async function sbUpsert(table, payload, keepalive = false) {
   if (!IS_CONFIGURED) return;
+  return trackCloudOp((async () => {
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}`, {
       method: 'POST',
@@ -529,18 +564,24 @@ async function sbUpsert(table, payload, keepalive = false) {
   } catch (e) {
     console.error(`Gagal menyimpan ke Supabase (${table}):`, e);
   }
+  })());
 }
 
 async function sbDelete(table, filterQuery) {
   if (!IS_CONFIGURED) return;
-  try {
-    await fetch(`${SUPABASE_URL}/rest/v1/${table}?${filterQuery}`, {
-      method: 'DELETE',
-      headers: sbHeaders()
-    });
-  } catch (e) {
-    console.error(`Gagal menghapus dari Supabase (${table}):`, e);
-  }
+  return trackCloudOp((async () => {
+    try {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?${filterQuery}`, {
+        method: 'DELETE',
+        headers: sbHeaders({ 'Prefer': 'return=minimal' })
+      });
+      if (!res.ok) {
+        console.error(`Supabase menolak DELETE pada ${table} (${filterQuery}): HTTP ${res.status}`);
+      }
+    } catch (e) {
+      console.error(`Gagal menghapus dari Supabase (${table}):`, e);
+    }
+  })());
 }
 
 function flushCloudSave(keepalive = false) {
@@ -567,6 +608,8 @@ function flushCloudSave(keepalive = false) {
       show_review_after_submit: db.settings.showReviewAfterSubmit,
       max_violations: db.settings.maxViolations,
       subjects_list: currentSubjectsList,
+      active_subjects: getGlobalActiveSubjects(db),
+      subjects_meta: getSubjectsMetaMap(db),
       updated_at: new Date().toISOString()
     }, keepalive);
   }
@@ -649,6 +692,11 @@ function flushCloudSave(keepalive = false) {
       }, keepalive);
     }
   });
+  Object.keys(prev.sessions || {}).forEach(sid => {
+    if (!db.sessions || !Object.prototype.hasOwnProperty.call(db.sessions, sid)) {
+      sbDelete('cbt_sessions', `student_id=eq.${encodeURIComponent(sid)}`);
+    }
+  });
 
   // 5. Classes (cbt_classes)
   if (Array.isArray(db.classesList)) {
@@ -726,11 +774,13 @@ function flushCloudSave(keepalive = false) {
 }
 
 function saveDB(db, options = {}) {
+  _mutationVersion++;
+  _lastMutationAt = Date.now();
   DB_CACHE = db;
   if (Array.isArray(db.classesList)) {
-    localStorage.setItem(CLASSES_META_KEY, JSON.stringify(db.classesList));
+    try { localStorage.setItem(CLASSES_META_KEY, JSON.stringify(db.classesList)); } catch (e) {}
   }
-  localStorage.setItem(CACHE_KEY, JSON.stringify(db));
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(db)); } catch (e) {}
   if (!IS_CONFIGURED) return;
 
   const debounceMs = Number(options.debounceMs || 0);
@@ -931,6 +981,14 @@ function getStudentsByClassId(idKelas, db = getDB()) {
   return result;
 }
 
+// Helper: Hitung Nilai Akhir Skala 100 = (Total Poin Didapat / Total Poin Keseluruhan) x 100
+function computeNormalizedFinalScore(earnedPoints, maxPoints) {
+  const earned = Number(earnedPoints || 0);
+  const total = Number(maxPoints || 0);
+  if (total <= 0) return 0;
+  return Math.round(((earned / total) * 100) * 100) / 100;
+}
+
 // Helper: Hitung & Ambil Rekap Nilai per Mata Pelajaran untuk setiap peserta
 function getStudentSubjectMetrics(session, subjectName, db = getDB()) {
   const defaultSubj = db.settings?.subject || 'Informatika & Literasi Digital';
@@ -942,6 +1000,7 @@ function getStudentSubjectMetrics(session, subjectName, db = getDB()) {
 
   let autoScore = 0;
   let essayScore = 0;
+  let maxPoints = 0;
   let answeredCount = 0;
 
 function isCbtAnswerCorrect(q, userRawAns) {
@@ -961,12 +1020,14 @@ function isCbtAnswerCorrect(q, userRawAns) {
 }
 
   subjQuestions.forEach(q => {
+    const w = Number(q.weight || 0);
+    maxPoints += w;
     const ans = (answers[q.id] || '').trim();
     if (ans) answeredCount++;
     if (q.type === 'ESAI') {
       essayScore += Number(essayScores[q.id] || 0);
     } else if (ans) {
-      if (isCbtAnswerCorrect(q, ans)) autoScore += Number(q.weight || 0);
+      if (isCbtAnswerCorrect(q, ans)) autoScore += w;
     }
   });
 
@@ -974,26 +1035,39 @@ function isCbtAnswerCorrect(q, userRawAns) {
     const isCurrentActiveSubj = (db.settings?.subject === subjectName);
     const status = savedRes?.status || (isCurrentActiveSubj ? session.status : 'Selesai');
     const submittedAt = savedRes?.submittedAt || (isCurrentActiveSubj ? session.submittedAt : null);
+    const earnedPoints = autoScore + essayScore;
+    const finalScore = computeNormalizedFinalScore(earnedPoints, maxPoints);
     return {
       subject: subjectName,
       questionCount: subjQuestions.length,
       answeredCount,
       autoScore,
       essayScore,
-      finalScore: autoScore + essayScore,
+      earnedPoints,
+      maxPoints,
+      finalScore,
       status,
       submittedAt
     };
   }
 
   if (savedRes) {
+    const sAuto = Number(savedRes.autoScore || 0);
+    const sEssay = Number(savedRes.essayScore || 0);
+    const sEarned = savedRes.earnedPoints != null ? Number(savedRes.earnedPoints) : (sAuto + sEssay);
+    const sMax = savedRes.maxPoints != null ? Number(savedRes.maxPoints) : maxPoints;
+    const sFinal = sMax > 0
+      ? computeNormalizedFinalScore(sEarned, sMax)
+      : Number(savedRes.finalScore || 0);
     return {
       subject: subjectName,
       questionCount: subjQuestions.length,
       answeredCount: savedRes.answeredCount || 0,
-      autoScore: Number(savedRes.autoScore || 0),
-      essayScore: Number(savedRes.essayScore || 0),
-      finalScore: Number(savedRes.finalScore || 0),
+      autoScore: sAuto,
+      essayScore: sEssay,
+      earnedPoints: sEarned,
+      maxPoints: sMax,
+      finalScore: sFinal,
       status: savedRes.status || 'Selesai',
       submittedAt: savedRes.submittedAt || null
     };
@@ -1006,6 +1080,8 @@ function isCbtAnswerCorrect(q, userRawAns) {
     answeredCount: 0,
     autoScore: 0,
     essayScore: 0,
+    earnedPoints: 0,
+    maxPoints,
     finalScore: 0,
     status: isCurrentActiveSubj ? (session.status || 'Siap Ujian') : 'Belum Ujian',
     submittedAt: null
