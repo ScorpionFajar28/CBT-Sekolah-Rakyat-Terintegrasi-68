@@ -1600,9 +1600,16 @@
       ? db.settings.subjectsList
       : [db.settings?.subject || 'Informatika & Literasi Digital'];
 
+    const prevChecked = new Set(
+      Array.from(container.querySelectorAll('input[name="sesiActiveMapel"]:checked')).map(cb => cb.value)
+    );
+    const sig = subjects.join('||');
+    if (container.dataset.subjectsSig === sig) return;
+    container.dataset.subjectsSig = sig;
+
     container.innerHTML = subjects.map(subj => `
       <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.83rem; font-weight:600; cursor:pointer; margin:0; color:var(--text);">
-        <input type="checkbox" name="sesiActiveMapel" value="${subj}" style="width:16px; height:16px; accent-color:var(--primary);">
+        <input type="checkbox" name="sesiActiveMapel" value="${subj}" ${prevChecked.has(subj) ? 'checked' : ''} style="width:16px; height:16px; accent-color:var(--primary);">
         <span>${subj}</span>
       </label>
     `).join('');
@@ -1627,38 +1634,69 @@
     if (summaryEl) {
       summaryEl.textContent = classes.length > 0 ? classes.join(', ') : 'seluruh kelas peserta';
     }
-    const optsHtml = `<option value="ALL" selected>Semua Kelas (Terbuka untuk Seluruh Kelas)</option>` +
+    const optsHtml = `<option value="ALL">Semua Kelas (Terbuka untuk Seluruh Kelas)</option>` +
       classes.map(c => `<option value="${c}">Khusus Kelas ${c}</option>`).join('');
 
     const sesiAksesSel = document.getElementById('sesiKelasAkses');
     const roomAksesSel = document.getElementById('roomKelasAkses');
-    if (sesiAksesSel) {
+    if (sesiAksesSel && document.activeElement !== sesiAksesSel && sesiAksesSel.dataset.optsHtml !== optsHtml) {
       const prevSesiAkses = sesiAksesSel.value || 'ALL';
       sesiAksesSel.innerHTML = optsHtml;
-      if ([...sesiAksesSel.options].some(o => o.value === prevSesiAkses)) sesiAksesSel.value = prevSesiAkses;
+      sesiAksesSel.dataset.optsHtml = optsHtml;
+      sesiAksesSel.value = [...sesiAksesSel.options].some(o => o.value === prevSesiAkses) ? prevSesiAkses : 'ALL';
     }
-    if (roomAksesSel) {
+    if (roomAksesSel && document.activeElement !== roomAksesSel && roomAksesSel.dataset.optsHtml !== optsHtml) {
       const prevRoomAkses = roomAksesSel.value || 'ALL';
       roomAksesSel.innerHTML = optsHtml;
-      if ([...roomAksesSel.options].some(o => o.value === prevRoomAkses)) roomAksesSel.value = prevRoomAkses;
+      roomAksesSel.dataset.optsHtml = optsHtml;
+      roomAksesSel.value = [...roomAksesSel.options].some(o => o.value === prevRoomAkses) ? prevRoomAkses : 'ALL';
     }
   }
 
-  function populateSesiAndRoomSelects() {
+  function populateSesiAndRoomSelects(forceRebuild = false) {
     const meta = getMeta();
     const sesiSel = document.getElementById('uSesi');
     const roomSel = document.getElementById('uRuang');
 
-    sesiSel.innerHTML = meta.sessionsList.map(s => {
-      const aksesText = (!s.kelasAkses || s.kelasAkses === 'ALL') ? 'Semua Kelas' : s.kelasAkses;
-      const label = formatSessionScheduleLabel(s);
-      return `<option value="${label}">${label} • [${aksesText}]</option>`;
-    }).join('');
+    if (sesiSel) {
+      const sesiHtml = meta.sessionsList.map(s => {
+        const aksesText = (!s.kelasAkses || s.kelasAkses === 'ALL') ? 'Semua Kelas' : s.kelasAkses;
+        const label = formatSessionScheduleLabel(s);
+        return `<option value="${label}">${label} • [${aksesText}]</option>`;
+      }).join('');
 
-    roomSel.innerHTML = meta.roomsList.map(r => {
-      const aksesText = (!r.kelasAkses || r.kelasAkses === 'ALL') ? 'Semua Kelas' : r.kelasAkses;
-      return `<option value="${r.name}">${r.name} (Kapasitas ${r.capacity} • ${aksesText})</option>`;
-    }).join('');
+      // Jangan timpa dropdown saat sedang dibuka/dipilih user atau jika daftar opsi tidak berubah
+      if (forceRebuild || (document.activeElement !== sesiSel && sesiSel.dataset.optsHtml !== sesiHtml)) {
+        const prevSesi = sesiSel.value;
+        sesiSel.innerHTML = sesiHtml;
+        sesiSel.dataset.optsHtml = sesiHtml;
+        if (prevSesi) {
+          if (![...sesiSel.options].some(o => o.value === prevSesi)) {
+            sesiSel.add(new Option(prevSesi, prevSesi));
+          }
+          sesiSel.value = prevSesi;
+        }
+      }
+    }
+
+    if (roomSel) {
+      const roomHtml = meta.roomsList.map(r => {
+        const aksesText = (!r.kelasAkses || r.kelasAkses === 'ALL') ? 'Semua Kelas' : r.kelasAkses;
+        return `<option value="${r.name}">${r.name} (Kapasitas ${r.capacity} • ${aksesText})</option>`;
+      }).join('');
+
+      if (forceRebuild || (document.activeElement !== roomSel && roomSel.dataset.optsHtml !== roomHtml)) {
+        const prevRoom = roomSel.value;
+        roomSel.innerHTML = roomHtml;
+        roomSel.dataset.optsHtml = roomHtml;
+        if (prevRoom) {
+          if (![...roomSel.options].some(o => o.value === prevRoom)) {
+            roomSel.add(new Option(prevRoom, prevRoom));
+          }
+          roomSel.value = prevRoom;
+        }
+      }
+    }
 
     populateClassAccessDropdowns();
     renderSesiMapelChecklist();
