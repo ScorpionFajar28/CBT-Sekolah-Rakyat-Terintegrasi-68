@@ -129,9 +129,10 @@
               <th>Kelas</th>
               <th>Mata Pelajaran</th>
               <th>Status</th>
-              <th>Skor Objektif (Auto)</th>
-              <th>Skor Esai (Manual)</th>
-              <th>Nilai Akhir</th>
+              <th>Poin Objektif</th>
+              <th>Poin Esai</th>
+              <th>Total Poin</th>
+              <th>Nilai Akhir (0–100)</th>
               <th>Aksi Koreksi</th>
             </tr>
           </thead>
@@ -284,7 +285,10 @@
     document.getElementById('tableMapelName').textContent = currentGradingMapel;
     document.getElementById('analysisMapelName').textContent = currentGradingMapel;
     document.getElementById('reviewMapelName').textContent = currentGradingMapel;
-    document.getElementById('tableSoalCountInfo').textContent = `${qCount} Butir Soal Terdaftar`;
+    const totalMaxPoints = (db.questions || [])
+      .filter(q => (q.subject || db.settings.subject) === currentGradingMapel)
+      .reduce((acc, q) => acc + Number(q.weight || 0), 0);
+    document.getElementById('tableSoalCountInfo').textContent = `${qCount} Butir Soal • Poin Keseluruhan: ${totalMaxPoints} • Rumus: (Poin Didapat ÷ Poin Keseluruhan) × 100`;
   }
 
   function onChangeGradingMapel(mapelName) {
@@ -351,6 +355,7 @@
           <td><span class="badge ${badgeCls}">${m.status}</span></td>
           <td>${m.autoScore}</td>
           <td>${m.essayScore}</td>
+          <td><strong>${m.earnedPoints}</strong> <span style="color:var(--muted); font-size:0.82rem;">/ ${m.maxPoints}</span></td>
           <td><strong style="font-size:1.05rem; color:var(--primary);">${m.finalScore}</strong></td>
           <td>
             <button class="btn btn-primary btn-sm" onclick="openEssayGrading('${s.studentId}')">Koreksi Esai</button>
@@ -366,7 +371,7 @@
     document.getElementById('stMapelMax').textContent = maxScore;
 
     document.getElementById('gradesTableBody').innerHTML = rowsHtml ||
-      `<tr><td colspan="9" style="text-align:center; color:var(--muted); padding:1.5rem;">Belum ada data peserta untuk filter ini.</td></tr>`;
+      `<tr><td colspan="10" style="text-align:center; color:var(--muted); padding:1.5rem;">Belum ada data peserta untuk filter ini.</td></tr>`;
   }
 
   function openEssayGrading(studentId) {
@@ -418,6 +423,8 @@
     s.subjectResults[currentGradingMapel] = {
       autoScore: m.autoScore,
       essayScore: m.essayScore,
+      earnedPoints: m.earnedPoints,
+      maxPoints: m.maxPoints,
       finalScore: m.finalScore,
       answeredCount: m.answeredCount,
       status: m.status,
@@ -507,8 +514,9 @@
           <span>Status: <strong>${m.status}</strong> • Waktu Selesai: ${m.submittedAt || '-'}</span>
         </div>
         <div style="text-align:right;">
-          <div style="font-size:0.8rem;">NILAI AKHIR MAPEL</div>
+          <div style="font-size:0.8rem;">NILAI AKHIR MAPEL (SKALA 100)</div>
           <div style="font-size:2rem; font-weight:800; color:var(--primary);">${m.finalScore}</div>
+          <div style="font-size:0.78rem; color:var(--muted);">(${m.earnedPoints} &divide; ${m.maxPoints}) &times; 100</div>
         </div>
       </div>
     `;
@@ -544,10 +552,10 @@
   function exportGradesExcel() {
     const db = getDB();
     const sessions = getFilteredSessions();
-    const headers = ['NISN', 'Nama Peserta', 'Kelas', 'Mata Pelajaran', 'Status', 'Skor Objektif', 'Skor Esai', 'Nilai Akhir', 'Pelanggaran'];
+    const headers = ['NISN', 'Nama Peserta', 'Kelas', 'Mata Pelajaran', 'Status', 'Poin Objektif', 'Poin Esai', 'Total Poin Didapat', 'Poin Keseluruhan', 'Nilai Akhir (0-100)', 'Pelanggaran'];
     const rows = sessions.map(s => {
       const m = getStudentSubjectMetrics(s, currentGradingMapel, db);
-      return [s.studentId, s.name, s.kelas, currentGradingMapel, m.status, Number(m.autoScore), Number(m.essayScore), Number(m.finalScore), Number(s.violations || 0)];
+      return [s.studentId, s.name, s.kelas, currentGradingMapel, m.status, Number(m.autoScore), Number(m.essayScore), Number(m.earnedPoints), Number(m.maxPoints), Number(m.finalScore), Number(s.violations || 0)];
     });
     const safeMapelSlug = currentGradingMapel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
     downloadXLSX(`rekap_nilai_${safeMapelSlug || 'mapel'}.xlsx`, currentGradingMapel, headers, rows);
