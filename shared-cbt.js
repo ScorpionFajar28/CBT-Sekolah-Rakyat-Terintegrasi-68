@@ -2,8 +2,8 @@
 // shared-cbt.js - Koneksi Cloud Real-Time Vercel <-> Supabase PostgreSQL
 // ============================================================================
 // ISI KREDENSIAL SUPABASE ANDA DI BAWAH INI (Dari Supabase: Project Settings -> API)
-const SUPABASE_URL = 'https://kbogzznjgdjzeszwldfd.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imtib2d6em5qZ2RqemVzendsZGZkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU5NzQ1MzksImV4cCI6MjExMTU1MDUzOX0.ICa5N4fE62pBSEaq-7GiO7G4Kir4hDjHwkEGO9e2zvo';
+const SUPABASE_URL = 'https://rsjfkfacbxdjiddansam.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJzamZrZmFjYnhkamlkZGFuc2FtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU5ODk0NzgsImV4cCI6MjExMTU2NTQ3OH0._0L4GkSWT9T4cIrFVUu0aJ-ty2wGZJNHsfHfmufwk5k';
 
 const CACHE_KEY = 'CBT_SRT68_SD_TINGGI_V4_6';
 const CLASSES_META_KEY = 'CBT_SRT68_SD_TINGGI_V4_5_CLASSES';
